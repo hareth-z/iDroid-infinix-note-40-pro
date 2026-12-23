@@ -241,10 +241,10 @@ jobs:
       - name: ikernel
         run: scripts/build.sh
 
-      - name: Unchanged iOS guest parts and Metal bundles (from official v0.12.0 release APK)
+      - name: Unchanged iOS guest parts and Metal bundles (from official beta release APK 648bf35b)
         run: |
           set -euo pipefail
-          OFFICIAL_URL="https://github.com/tiann/iDroid/releases/download/v0.12.0/iDroid-v0.12.0.apk"
+          OFFICIAL_URL="https://github.com/tiann/iDroid/releases/download/beta/iDroid-beta.apk"
           curl -fsSL -o /tmp/official-idroid.apk "$OFFICIAL_URL"
           mkdir -p /tmp/official-assets
           unzip -q /tmp/official-idroid.apk 'assets/*' -d /tmp/official-assets

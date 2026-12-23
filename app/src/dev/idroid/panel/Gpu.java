@@ -859,8 +859,10 @@ final class Gpu {
         // saver is on the guest may pace above the 60 Hz panel until saver turns off.
         // Settings' refresh rate lowers that rate, for this boot, the same way: the guest then
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
-        // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
-        float allowed = allowedRate(c, device, a.small);
+        // Keep 60 Hz on other small-floor GPUs, but allow MT6789 / Infinix Note 40 Pro 4G
+        // (paired with 2x display scale and Reduce Transparency) to use the panel's 120 Hz mode.
+        // Users can still pick 60 Hz or 30 Hz from Settings -> Refresh rate at any time.
+        float allowed = allowedRate(c, device, a.small && !isHelioG99Profile());
         int limit = RefreshMode.current(c).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));

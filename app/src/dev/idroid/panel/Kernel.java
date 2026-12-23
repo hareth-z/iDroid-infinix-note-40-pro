@@ -207,8 +207,11 @@ final class Kernel {
         String macPanelSpec = null;
         if (device == Device.PHONE) {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
-            int quality = prefs.getInt(PhoneDisplay.SCALE, 3);
-            int points = prefs.getInt(PhoneDisplay.WIDTH, 390);
+            boolean g99Fast = Gpu.isHelioG99Profile();
+            // Default MT6789 / Mali-G57 MC2 to 360 pt @ 2x (720x1624) to cut pixel fill-rate
+            // and IOSurface RAM by ~62% vs 1170x2640@3; explicit user choices in Settings win.
+            int quality = prefs.getInt(PhoneDisplay.SCALE, g99Fast ? 2 : 3);
+            int points = prefs.getInt(PhoneDisplay.WIDTH, g99Fast ? 360 : 390);
             try {
                 display = Device.phoneDisplay(c, points, quality).effective(extra);
                 // Drawn on the CPU, every pixel is the processor's to draw and the link's to
@@ -345,7 +348,12 @@ final class Kernel {
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
         boolean requestsGpu = BootStats.requestsGpu(cmd);
-        if (device.ios()) Locales.reduceTransparency(c, root, cpuDisplay);
+        boolean smallFloorGpu = device == Device.PHONE && !cpuDisplay && Gpu.usesSmallFloor(home);
+        if (smallFloorGpu && android.os.Build.VERSION.SDK_INT >= 33
+                && !extra.contains("--adaptive-phase")) {
+            cmd.add(beforeExtra, "--adaptive-phase");
+        }
+        if (device.ios()) Locales.reduceTransparency(c, root, cpuDisplay || smallFloorGpu);
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         File ended = new File(home, "ikernel.reboot");
         ended.delete();  // what an earlier system said as it ended

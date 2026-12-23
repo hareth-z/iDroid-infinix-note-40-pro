@@ -103,6 +103,31 @@ final class Gpu {
     }
 
     /**
+     * MediaTek Helio G99 / G100 (MT6789) / Infinix Note 40 Pro 4G (X6850) profile:
+     * 2x Cortex-A76 + 6x Cortex-A55 with a 2-core Mali-G57 MC2 running under M2V_SMALL_FLOOR.
+     * Keeps all iOS features enabled while applying tuned display, transparency, and pacing defaults.
+     */
+    static boolean isHelioG99Profile() {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            String soc = android.os.Build.SOC_MODEL;
+            if (soc != null) {
+                String upper = soc.toUpperCase(java.util.Locale.ROOT);
+                if (upper.startsWith("MT6789")) return true;
+            }
+        }
+        String model = android.os.Build.MODEL;
+        return model != null && model.toUpperCase(java.util.Locale.ROOT).contains("X6850");
+    }
+
+    /** Whether this device runs (or is remembered as running) under M2V_SMALL_FLOOR=1. */
+    static boolean usesSmallFloor(File home) {
+        if (isHelioG99Profile()) return true;
+        if (home == null) return false;
+        List<String> saved = Kernel.lines(new File(home, DRIVER));
+        return saved.size() >= 3 && "small".equals(saved.get(2));
+    }
+
+    /**
      * Whether RenderBox GPU rendering (RB_DISABLE_GPU=0) is enabled by default for a boot attempt:
      * requires the full Vulkan runtime floor (not small-floor or the 1.3 adapter) on the device's
      * system driver with full compositor acceleration ({@link Probe#YES}). Bundled Mesa fallbacks
@@ -241,6 +266,11 @@ final class Gpu {
                 // host's options (-v, --trace: a line for each command buffer), after
                 // the driver's, so that they can change them. Production boots omit -v.
                 List<String> cmd = a.command(libs, host, policy.turnip);
+                // On 2-core Mali-G57 MC2 (MT6789 / Helio G99), give heavy frames extra headroom
+                // before dropping a present while staying well below PanVK's 250 ms burst ceiling.
+                if (a.small && a.driver == Driver.SYSTEM && isHelioG99Profile()) {
+                    Collections.addAll(cmd, "--present-wait-ms", "120");
+                }
                 cmd.addAll(hostFlags(home));
                 PhoneDisplay drawn = a.probe.cpuRendering() ? lighter : display;
                 // The pictures are the guest's panel (--mode): the app lays the panel out by

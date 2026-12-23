@@ -224,6 +224,36 @@ inline GpuPlan gpu_plan(const std::vector<GpuPolicy>& policies, const std::vecto
   return plan;
 }
 
+// The efficiency-cluster CPUs to keep background shader compile threads off a small
+// performance cluster (such as 2P+6E Helio G99 / MT6789: 6x Cortex-A55 @ 2.0 GHz + 2x A76
+// @ 2.2 GHz, where gpu_plan() stays unpinned so frame threads do not contend on 2 P-cores).
+// Uses a > 1/12 (~8.3%) spread so truly near-symmetric layouts (e.g. 5%) stay untouched.
+inline std::vector<int> gpu_compile_e_cpus(const std::vector<GpuPolicy>& policies,
+                                           const std::vector<int>& allowed) {
+  std::vector<GpuPolicy> valid;
+  for (const GpuPolicy& p : policies)
+    if (p.max_khz > 0 && !p.cpus.empty()) valid.push_back(p);
+  if (valid.size() < 2) return {};
+  long hw_min_khz = 0, hw_max_khz = 0;
+  for (const GpuPolicy& p : valid) {
+    if (!hw_min_khz || p.max_khz < hw_min_khz) hw_min_khz = p.max_khz;
+    if (p.max_khz > hw_max_khz) hw_max_khz = p.max_khz;
+  }
+  if (hw_max_khz <= hw_min_khz + hw_min_khz / 12) return {};
+  std::unordered_set<int> may_run(allowed.begin(), allowed.end());
+  std::vector<int> e_cpus;
+  for (const GpuPolicy& p : valid) {
+    if (p.max_khz > hw_min_khz + hw_min_khz / 20) continue;
+    for (int c : p.cpus)
+      if (may_run.count(c)) e_cpus.push_back(c);
+  }
+  std::sort(e_cpus.begin(), e_cpus.end());
+  e_cpus.erase(std::unique(e_cpus.begin(), e_cpus.end()), e_cpus.end());
+  // Need at least 2 live efficiency cores and at least one non-efficiency core in `allowed`.
+  if (e_cpus.size() < 2 || e_cpus.size() >= allowed.size()) return {};
+  return e_cpus;
+}
+
 // The big.LITTLE placement of this process's render and display threads.
 class GpuPerf {
  public:
@@ -343,11 +373,21 @@ class GpuPerf {
         if (is_compile_thread(t.comm)) {
           auto it = background_.find(t.tid);
           if (it != background_.end() && it->second == t.comm) continue;
-          if (seams_.set_nice(t.tid, kCompileNice) == 0) {
+          bool ok = seams_.set_nice(t.tid, kCompileNice) == 0;
+          int err = ok ? 0 : errno;
+          if (!plan_.has_p_cores && !compile_e_cpus_.empty()) {
+            if (seams_.set_cpus(t.tid, compile_e_cpus_) != 0) {
+              if (ok) { ok = false; err = errno; }
+            } else {
+              auto& entry = managed_affinity_[t.tid];
+              entry.cpus = compile_e_cpus_;
+              entry.comm = t.comm;
+            }
+          }
+          if (ok) {
             background_[t.tid] = t.comm;
             bg_refused_.erase(t.tid);
           } else {
-            int err = errno;
             auto rit = bg_refused_.find(t.tid);
             if (rit == bg_refused_.end() || rit->second != t.comm) {
               bg_refused_[t.tid] = t.comm;
@@ -394,7 +434,7 @@ class GpuPerf {
     return false;
   }
 
-  static constexpr int kCompileNice = 4;
+  static constexpr int kCompileNice = 8;
 
   // Whether `comm` is a thread whose work is a frame's: listed by name, because Linux truncates a
   // thread's comm to 15 bytes, and the background compile pool shares the window thread's prefix.
@@ -733,12 +773,22 @@ class GpuPerf {
     }
     merge_policies_locked(seams_.policies());
     GpuPlan next = gpu_plan(observed_policies_, last_allowed_);
+    std::vector<int> next_compile_e =
+        next.has_p_cores ? std::vector<int>{}
+                         : gpu_compile_e_cpus(observed_policies_, last_allowed_);
     const bool changed = !was_planned || next.has_p_cores != plan_.has_p_cores ||
-                         next.cpus != plan_.cpus || next.why != plan_.why;
+                         next.cpus != plan_.cpus || next.why != plan_.why ||
+                         next_compile_e != compile_e_cpus_;
     plan_ = std::move(next);
+    compile_e_cpus_ = std::move(next_compile_e);
     if (changed) {
       if (!plan_.has_p_cores) {
         say_("the CPU placement: %s", plan_.why.c_str());
+        if (!compile_e_cpus_.empty()) {
+          std::string ecpus = format_cpus(compile_e_cpus_);
+          say_("the CPU placement: shader compile threads (rvg-compile-*) get nice %d on efficiency cpu %s",
+               kCompileNice, ecpus.c_str());
+        }
       } else {
         std::string cpus = format_cpus(plan_.cpus);
         say_("the CPU placement: %s; the frame threads get nice -8 on cpu %s", plan_.why.c_str(),
@@ -917,6 +967,7 @@ class GpuPerf {
   Seams seams_{};
   std::mutex lock_;  // one look at /proc at a time
   GpuPlan plan_{};
+  std::vector<int> compile_e_cpus_;  // under lock: E-cores for rvg-compile-* on 2P+6E/3P+5E SoCs
   struct AllowedWitness {
     int32_t tid = 0;
     std::vector<int> cpus;

@@ -338,7 +338,7 @@ jobs:
       - name: APK
         id: apk
         env:
-          VERSION_NAME: 0.12.0-x6850
+          VERSION_NAME: 0.12.0-x6850-v2
         run: |
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
